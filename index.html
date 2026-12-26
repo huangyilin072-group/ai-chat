@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>AI 群聊 · Claude + GPT</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="AI群聊">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<style>
+  :root { --bg:#f4f4f2; --card:#fff; --line:#e2e2dc; --text:#222; --muted:#888;
+          --claude:#c96442; --gpt:#10a37f; --me:#3b6fd8; --router:#999; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text);
+         display:flex; flex-direction:column; height:100vh; }
+  header { padding:10px 16px; background:var(--card); border-bottom:1px solid var(--line);
+           display:flex; align-items:center; gap:12px; }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  header .stat { font-size:12px; color:var(--muted); }
+  button { cursor:pointer; border:1px solid var(--line); background:#fff; border-radius:8px; padding:6px 12px; font:inherit; }
+  button.primary { background:var(--text); color:#fff; border-color:var(--text); }
+  #chat { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .msg { max-width:780px; display:flex; flex-direction:column; }
+  .msg.me { align-self:flex-end; align-items:flex-end; }
+  .who { font-size:12px; font-weight:600; margin-bottom:2px; }
+  .bubble { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:8px 12px; white-space:pre-wrap; word-break:break-word; }
+  .me .bubble { background:var(--me); color:#fff; border-color:var(--me); }
+  .claude .who { color:var(--claude); } .claude .bubble { border-left:3px solid var(--claude); }
+  .gpt .who { color:var(--gpt); }       .gpt .bubble { border-left:3px solid var(--gpt); }
+  .router .bubble { background:transparent; border:1px dashed var(--line); color:var(--router); font-size:13px; }
+  .router .who { color:var(--router); }
+  .meta { font-size:11px; color:var(--muted); margin-top:2px; }
+  .bubble pre { background:#f6f6f3; color:#222; padding:8px; border-radius:6px; overflow-x:auto; white-space:pre; }
+  .bubble code { font-family:Consolas,monospace; font-size:13px; }
+  footer { padding:10px 16px; background:var(--card); border-top:1px solid var(--line); }
+  .hint { font-size:12px; color:var(--muted); margin-bottom:6px; }
+  .row { display:flex; gap:8px; }
+  textarea { flex:1; resize:none; height:64px; padding:8px; border:1px solid var(--line); border-radius:8px; font:inherit; font-size:16px; }
+  /* iPhone: full-height, notch and home-indicator safe areas */
+  body { height:100dvh; }
+  header { padding-top:calc(10px + env(safe-area-inset-top)); flex-wrap:wrap; }
+  footer { padding-bottom:calc(10px + env(safe-area-inset-bottom)); }
+  dialog input { font-size:16px; }
+  @media (max-width:600px) {
+    header { gap:6px; padding-left:10px; padding-right:10px; }
+    header h1 { font-size:15px; white-space:nowrap; }
+    header .stat { order:3; width:100%; }
+    header button { padding:4px 10px; }
+    #chat { padding:10px; }
+    .msg { max-width:92%; }
+    .hint { font-size:11px; }
+    .hint .long { display:none; }
+    footer { padding-left:10px; padding-right:10px; }
+  }
+  dialog { border:1px solid var(--line); border-radius:12px; width:min(520px,92vw); }
+  dialog label { display:block; font-size:13px; margin:10px 0 2px; }
+  dialog input { width:100%; padding:6px 8px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  dialog .small { font-size:12px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>🤝 AI 群聊 <span style="color:var(--claude)">Claude</span>+<span style="color:var(--gpt)">GPT</span></h1>
+  <span class="stat" id="stat">本次会话 token：0</span>
+  <button onclick="clearChat()">清空</button>
+  <button onclick="openSettings()">设置</button>
+</header>
+
+<div id="chat"></div>
+
+<footer>
+  <div class="hint">直接问 = 自动分工<span class="long">（便宜的小模型判断交给谁）</span> ｜ <b>@claude</b> / <b>@gpt</b> = 指定一方（最省）｜ <b>@all</b> = 都答<span class="long"> ｜ Enter 发送，Shift+Enter 换行</span></div>
+  <div class="row">
+    <textarea id="input" placeholder="在群里问点什么…"></textarea>
+    <button class="primary" id="send" onclick="send()">发送</button>
+  </div>
+</footer>
+
+<dialog id="settings">
+  <h3 style="margin-top:0">设置（只保存在本浏览器 localStorage）</h3>
+  <label>Anthropic API Key</label><input id="s_akey" type="password" placeholder="sk-ant-...">
+  <label>OpenAI API Key</label><input id="s_okey" type="password" placeholder="sk-...">
+  <label>Claude 主模型</label><input id="s_cmodel">
+  <label>GPT 主模型</label><input id="s_gmodel">
+  <label>分工路由模型（越便宜越好）</label><input id="s_rmodel">
+  <div class="small">路由模型名以 claude 开头就走 Anthropic，否则走 OpenAI。</div>
+  <label>每次带上的历史轮数（越少越省）</label><input id="s_hist" type="number" min="0" max="20">
+  <label>单次回答最大输出 token</label><input id="s_max" type="number" min="100" max="8000">
+  <div style="margin-top:14px;text-align:right">
+    <button onclick="settings.close()">取消</button>
+    <button class="primary" onclick="saveSettings()">保存</button>
+  </div>
+</dialog>
+
+<script>
+/* ---------------- 配置 ---------------- */
+const DEFAULTS = {
+  akey:'', okey:'',
+  cmodel:'claude-sonnet-5-5',
+  gmodel:'gpt-5-mini',
+  rmodel:'claude-haiku-5-5',
+  hist:4, max:1200
+};
+let cfg = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('aigc_cfg') || '{}'));
+let history = JSON.parse(localStorage.getItem('aigc_hist') || '[]'); // {role:'user'|'claude'|'gpt', text}
+let totalTokens = 0;
+
+// 精简的系统提示：短 = 每次请求都省 token
+const SYS_WORKER = n => `你是群聊里的${n}，和另一位AI分工合作。只完成分给你的部分，不重复别人的部分，不复述问题，不寒暄。简洁直接，必要时才用代码/列表。用用户的语言回答。`;
+const SYS_ROUTER = `把用户问题分给两位助手。Claude擅长：代码、长文写作、细致推理、文档分析。GPT擅长：常识速答、头脑风暴、数据/数学计算、翻译润色。
+规则：简单问题只给一方(最省)；能拆成独立部分才split；用户要求对比/两边意见才both。
+只输出JSON：{"mode":"claude|gpt|split|both","claude":"给Claude的子任务或空","gpt":"给GPT的子任务或空","why":"≤15字理由"}`;
+
+/* ---------------- API 调用 ---------------- */
+async function callClaude(model, system, messages, maxTokens) {
+  if (!cfg.akey) throw new Error('没填 Anthropic API Key（点右上角设置）');
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method:'POST',
+    headers:{ 'content-type':'application/json', 'x-api-key':cfg.akey,
+              'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true' },
+    body: JSON.stringify({ model, max_tokens:maxTokens, system, messages })
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error?.message || r.status);
+  const text = j.content.filter(b => b.type === 'text').map(b => b.text).join('');
+  return { text, inT:j.usage.input_tokens, outT:j.usage.output_tokens };
+}
+
+async function callGPT(model, system, messages, maxTokens) {
+  if (!cfg.okey) throw new Error('没填 OpenAI API Key（点右上角设置）');
+  const r = await fetch('https://api.openai.com/v1/chat/completions', {
+    method:'POST',
+    headers:{ 'content-type':'application/json', 'authorization':'Bearer ' + cfg.okey },
+    body: JSON.stringify({ model, max_completion_tokens:maxTokens,
+                           messages:[{role:'system', content:system}, ...messages] })
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error?.message || r.status);
+  return { text:j.choices[0].message.content || '', inT:j.usage.prompt_tokens, outT:j.usage.completion_tokens };
+}
+
+const callAny = (model, ...a) => model.startsWith('claude') ? callClaude(model, ...a) : callGPT(model, ...a);
+
+/* ---------------- 历史：只带最近 N 轮，并转成对应模型视角 ---------------- */
+function buildMessages(me, task) {
+  const recent = history.slice(-cfg.hist * 3);   // 每轮最多 用户+claude+gpt
+  const msgs = [];
+  for (const h of recent) {
+    if (h.role === 'user') msgs.push({ role:'user', content:h.text });
+    else if (h.role === me) msgs.push({ role:'assistant', content:h.text });
+    else msgs.push({ role:'user', content:`[${h.role === 'claude' ? 'Claude' : 'GPT'}说]：${h.text.slice(0, 600)}` }); // 对方的话截断，省 token
+  }
+  msgs.push({ role:'user', content:task });
+  // Anthropic 要求 user/assistant 交替：合并连续同角色
+  const merged = [];
+  for (const m of msgs) {
+    const last = merged[merged.length - 1];
+    if (last && last.role === m.role) last.content += '\n\n' + m.content; else merged.push({ ...m });
+  }
+  if (merged[0]?.role === 'assistant') merged.shift();
+  return merged;
+}
+
+/* ---------------- 分工 ---------------- */
+async function route(q) {
+  const m = q.match(/^@(claude|gpt|all)\s*/i);
+  if (m) {
+    const t = q.slice(m[0].length) || q;
+    const who = m[1].toLowerCase();
+    return { mode: who === 'all' ? 'both' : who, claude:t, gpt:t, why:'你指定的', cost:0 };
+  }
+  try {
+    const r = await callAny(cfg.rmodel, SYS_ROUTER, [{ role:'user', content:q }], 200);
+    const plan = JSON.parse(r.text.match(/\{[\s\S]*\}/)[0]);
+    plan.cost = r.inT + r.outT;
+    if (plan.mode === 'both') { plan.claude = plan.claude || q; plan.gpt = plan.gpt || q; }
+    return plan;
+  } catch (e) {
+    // 路由失败：默认只给有 key 的一方
+    const fallback = cfg.akey ? 'claude' : 'gpt';
+    return { mode:fallback, claude:q, gpt:q, why:'路由失败，默认 ' + fallback, cost:0 };
+  }
+}
+
+async function ask(who, task, plan, original) {
+  const other = who === 'claude' ? plan.gpt : plan.claude;
+  let prompt = task;
+  if (plan.mode === 'split') prompt = `用户原问题：${original}\n你负责：${task}\n（另一位负责：${other}，你不用管）`;
+  const model = who === 'claude' ? cfg.cmodel : cfg.gmodel;
+  const fn = who === 'claude' ? callClaude : callGPT;
+  const el = addMsg(who, '思考中…');
+  try {
+    const r = await fn(model, SYS_WORKER(who === 'claude' ? 'Claude' : 'GPT'), buildMessages(who, prompt), +cfg.max);
+    updateMsg(el, r.text, `${model} · 输入 ${r.inT} / 输出 ${r.outT} token`);
+    addTokens(r.inT + r.outT);
+    return { role:who, text:r.text };
+  } catch (e) {
+    updateMsg(el, '❌ ' + e.message, model);
+    return null;
+  }
+}
+
+async function send() {
+  const input = document.getElementById('input');
+  const q = input.value.trim();
+  if (!q) return;
+  input.value = '';
+  setBusy(true);
+  addMsg('me', q);
+
+  const plan = await route(q);
+  addTokens(plan.cost);
+  const label = { claude:'交给 Claude', gpt:'交给 GPT', split:'拆开分工', both:'两边都答' }[plan.mode] || plan.mode;
+  let note = `${label}（${plan.why || ''}）`;
+  if (plan.mode === 'split') note += `\nClaude → ${plan.claude}\nGPT → ${plan.gpt}`;
+  addMsg('router', note, plan.cost ? `分工花费 ${plan.cost} token` : '未调用路由，0 token');
+
+  const jobs = [];
+  if (['claude','split','both'].includes(plan.mode) && plan.claude) jobs.push(ask('claude', plan.claude, plan, q));
+  if (['gpt','split','both'].includes(plan.mode) && plan.gpt) jobs.push(ask('gpt', plan.gpt, plan, q));
+  const results = (await Promise.all(jobs)).filter(Boolean);
+
+  history.push({ role:'user', text:q }, ...results);
+  history = history.slice(-60);
+  localStorage.setItem('aigc_hist', JSON.stringify(history));
+  setBusy(false);
+}
+
+/* ---------------- 界面 ---------------- */
+const NAMES = { me:'我', claude:'Claude', gpt:'GPT', router:'分工助手' };
+function esc(s) { return s.replace(/[&<>]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;' }[c])); }
+function render(s) {
+  return esc(s)
+    .replace(/```(\w*)\n?([\s\S]*?)```/g, (_, l, c) => `<pre><code>${c}</code></pre>`)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+}
+function addMsg(who, text, meta = '') {
+  const d = document.createElement('div');
+  d.className = 'msg ' + who;
+  d.innerHTML = `<div class="who">${NAMES[who]}</div><div class="bubble"></div><div class="meta"></div>`;
+  updateMsg(d, text, meta);
+  const chat = document.getElementById('chat');
+  chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+function updateMsg(d, text, meta) {
+  d.querySelector('.bubble').innerHTML = render(text);
+  d.querySelector('.meta').textContent = meta || '';
+  const chat = document.getElementById('chat'); chat.scrollTop = chat.scrollHeight;
+}
+function addTokens(n) { totalTokens += n || 0; document.getElementById('stat').textContent = `本次会话 token：${totalTokens}`; }
+function setBusy(b) { document.getElementById('send').disabled = b; }
+function clearChat() {
+  history = []; localStorage.removeItem('aigc_hist');
+  document.getElementById('chat').innerHTML = '';
+  totalTokens = 0; addTokens(0);
+}
+function openSettings() {
+  for (const k in DEFAULTS) document.getElementById('s_' + k).value = cfg[k];
+  settings.showModal();
+}
+function saveSettings() {
+  for (const k in DEFAULTS) cfg[k] = document.getElementById('s_' + k).value.trim();
+  localStorage.setItem('aigc_cfg', JSON.stringify(cfg));
+  settings.close();
+}
+document.getElementById('input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+
+// 恢复历史
+for (const h of history) addMsg(h.role === 'user' ? 'me' : h.role, h.text);
+if (!cfg.akey && !cfg.okey) { addMsg('router', '先点右上角「设置」填入 API Key。只填一家也能用。'); }
+</script>
+</body>
+</html>
